@@ -30,6 +30,8 @@ import { readLocalAiCredentialFile } from "./local-ai-credential-file.js";
 import { prepareAntigravityCredentialWriteback } from "./native-runtime/antigravity-runner-credentials.js";
 import { quotaCredentialHash, quotaCredentialRecovery, RetiredCredentialRecoveryError } from "./quota-credential-recovery.js";
 import { bindRetainedAiCredentialHome, reconcileRetainedAiCleanup, retainAiCredentialCleanup } from "./retained-ai-credential-cleanup.js";
+import { markRunAsAiCredentialHolder } from "./run-prepared-context.js";
+import { trackIdleWork } from "./task-admission.js";
 
 export function isAiConnectionBusy(error: unknown): error is HttpError {
   return error instanceof HttpError && error.status === 422 &&
@@ -247,6 +249,7 @@ export async function prepareManagedAiRuntime(
     allowUninstalledShared?: boolean;
     allowLegacyValidation?: boolean;
     config: Record<string, unknown>;
+    currentRunId?: string;
   },
 ) {
   const configuredEnv =
@@ -317,12 +320,15 @@ export async function prepareManagedAiRuntime(
     };
     const { value, freshness } = await (async () => {
       if (noAuth) return { value: "", freshness: undefined };
+      if (input.currentRunId && !await markRunAsAiCredentialHolder(db, { companyId: input.companyId, runId: input.currentRunId, grantId: selection.grant.id })) {
+        throw unprocessable("The run that requested this AI credential no longer exists. Retry shortly.", { code: "ai_connection_busy" });
+      }
       // Recovering a rotated quota token can advance the secret version during
       // the first read. Re-read the saved credential, retaining the epoch guard
       // against a concurrent reconnect or explicit rotation.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const before = await readFreshness();
-        const value = await service.runtimeCredential(selection);
+        const value = await service.runtimeCredential(selection, { currentRunId: input.currentRunId });
         const after = await readFreshness();
         if (before && after && before.version === after.version && before.epoch === after.epoch) {
           return { value, freshness: after };
@@ -588,6 +594,7 @@ export async function prepareManagedAiRuntime(
           // recovery handoff must own the refresh before deleting its home.
           removalOnly = true;
           await removeHome();
+          if (!routing) void trackIdleWork(service.runtimeCredentialReleased(selection));
         } catch (error) {
           if (!durableGoogleRefresh && !removalOnly) throw error;
           // Once native retirement and encrypted fsync transfer ownership, the
