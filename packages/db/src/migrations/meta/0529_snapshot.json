@@ -1,5 +1,5 @@
 {
-  "id": "aa249f8e-9561-4e3f-946f-0fa1a038dc0c",
+  "id": "dfa6915f-c839-48cf-a122-28eb5c05347f",
   "prevId": "f0ae629f-cba5-4a54-ba14-b072a14445a1",
   "version": "7",
   "dialect": "postgresql",
@@ -8672,6 +8672,223 @@
             "id"
           ],
           "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.budget_run_attempts": {
+      "name": "budget_run_attempts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "company_id": {
+          "name": "company_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "heartbeat_run_id": {
+          "name": "heartbeat_run_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "trigger_kind": {
+          "name": "trigger_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'manual'"
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'admitted'"
+        },
+        "attempted_at": {
+          "name": "attempted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "budget_run_attempts_company_attempted_at_idx": {
+          "name": "budget_run_attempts_company_attempted_at_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "attempted_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "budget_run_attempts_company_agent_attempted_at_idx": {
+          "name": "budget_run_attempts_company_agent_attempted_at_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "agent_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "attempted_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "budget_run_attempts_company_project_attempted_at_idx": {
+          "name": "budget_run_attempts_company_project_attempted_at_idx",
+          "columns": [
+            {
+              "expression": "company_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "attempted_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "budget_run_attempts_heartbeat_run_unique_idx": {
+          "name": "budget_run_attempts_heartbeat_run_unique_idx",
+          "columns": [
+            {
+              "expression": "heartbeat_run_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"budget_run_attempts\".\"heartbeat_run_id\" is not null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "budget_run_attempts_company_id_companies_id_fk": {
+          "name": "budget_run_attempts_company_id_companies_id_fk",
+          "tableFrom": "budget_run_attempts",
+          "tableTo": "companies",
+          "columnsFrom": [
+            "company_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "budget_run_attempts_agent_id_agents_id_fk": {
+          "name": "budget_run_attempts_agent_id_agents_id_fk",
+          "tableFrom": "budget_run_attempts",
+          "tableTo": "agents",
+          "columnsFrom": [
+            "agent_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "budget_run_attempts_project_id_projects_id_fk": {
+          "name": "budget_run_attempts_project_id_projects_id_fk",
+          "tableFrom": "budget_run_attempts",
+          "tableTo": "projects",
+          "columnsFrom": [
+            "project_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "budget_run_attempts_heartbeat_run_id_heartbeat_runs_id_fk": {
+          "name": "budget_run_attempts_heartbeat_run_id_heartbeat_runs_id_fk",
+          "tableFrom": "budget_run_attempts",
+          "tableTo": "heartbeat_runs",
+          "columnsFrom": [
+            "heartbeat_run_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
@@ -17527,6 +17744,25 @@
           "primaryKey": false,
           "notNull": false
         },
+        "stop_reason": {
+          "name": "stop_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "stopped_at": {
+          "name": "stopped_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ai_billing_policy": {
+          "name": "ai_billing_policy",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'allow_paid'"
+        },
         "issue_prefix": {
           "name": "issue_prefix",
           "type": "text",
@@ -17664,6 +17900,10 @@
         "companies_agent_identity_policy_check": {
           "name": "companies_agent_identity_policy_check",
           "value": "\"companies\".\"agent_identity_policy\" is null or \"companies\".\"agent_identity_policy\" in ('open_local_profiles', 'delegated_profiles', 'strict_agent_keys')"
+        },
+        "companies_ai_billing_policy_check": {
+          "name": "companies_ai_billing_policy_check",
+          "value": "\"companies\".\"ai_billing_policy\" in ('allow_paid', 'subscription_only')"
         }
       },
       "isRLSEnabled": false
@@ -41781,12 +42021,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "source_attachment_id": {
-          "name": "source_attachment_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -41826,34 +42060,6 @@
             }
           ],
           "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "issue_documents_company_issue_source_attachment_uq": {
-          "name": "issue_documents_company_issue_source_attachment_uq",
-          "columns": [
-            {
-              "expression": "company_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "issue_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "source_attachment_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"issue_documents\".\"source_attachment_id\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}

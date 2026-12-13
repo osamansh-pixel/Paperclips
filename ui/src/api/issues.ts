@@ -774,11 +774,6 @@ export const issuesApi = {
       `/issues/${id}/documents/${encodeURIComponent(key)}`,
       options,
     ),
-  getAttachmentDocument: (id: string, key: string) =>
-    api.get<IssueDocument>(
-      `/issues/${id}/documents/${encodeURIComponent(key)}`,
-      { fresh: true, cache: "no-store" },
-    ),
   createAttachmentDocument: async (id: string, key: string, attachmentCreation: IssueDocumentAttachmentCreation) => {
     const response = await requestResponse(`/issues/${id}/documents/${encodeURIComponent(key)}`, {
       method: "PUT",

@@ -1,30 +1,27 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, type ReactNode } from "react";
+import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { MARKDOWN_REVIEW_DOCUMENT_MAX_BYTES } from "@paperclipai/shared";
 import { ApiUnavailableError } from "@/api/response";
 import { ApiError, apiErrorFromResponse } from "@/api/client";
 import { ANALYTICS_WORK_CONTENT_CLASS } from "@/lib/analytics/privacy";
+import { ThemeProvider } from "@/context/ThemeContext";
 import { TaskAttachmentAuthoring } from "./TaskAttachmentAuthoring";
 
-const calls = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), openDocument: vi.fn() }));
+const calls = vi.hoisted(() => ({ list: vi.fn(), session: vi.fn(), read: vi.fn(), save: vi.fn(), openDocument: vi.fn() }));
 vi.mock("@/hooks/useDraftOwner", () => ({ useDraftOwner: () => "fixture-owner" }));
 vi.mock("@/lib/account-scope", () => ({ bindAccount: () => ({ isCurrentAccount: () => true }) }));
-vi.mock("@/api/auth", () => ({ authApi: { getSession: async () => ({ user: { id: "fixture-owner" } }) } }));
+vi.mock("@/api/auth", () => ({ authApi: { getSession: calls.session } }));
 vi.mock("@/api/access", () => ({ accessApi: { getCurrentBoardAccess: async () => ({ isInstanceAdmin: true }) } }));
-vi.mock("@/api/issues", () => ({ issuesApi: { getAttachmentDocument: calls.read, createAttachmentDocument: calls.save } }));
+vi.mock("@/api/issues", () => ({ issuesApi: { listAttachments: calls.list, getDocument: calls.read, createAttachmentDocument: calls.save } }));
 vi.mock("@/components/MarkdownEditor", () => ({
   MarkdownEditor: ({ value, onChange }: { value: string; onChange: (body: string) => void }) =>
     <textarea aria-label="Attachment body" value={value} onChange={event => onChange(event.target.value)} />,
 }));
-vi.mock("./TaskAttachmentPanel", () => ({
-  TaskAttachmentPanel: ({ authoring }: { authoring: { draft: ReactNode; open: (title: string, body: string) => void } }) =>
-    authoring.draft ?? <button onClick={() => authoring.open("Fixture", "Submitted body")}>Continue editing</button>,
-}));
-
 const attachmentId = "00000000-0000-4000-8000-000000000001";
+const otherId = "00000000-0000-4000-8000-000000000004";
 const document = {
   id: "00000000-0000-4000-8000-000000000002",
   latestRevisionId: "00000000-0000-4000-8000-000000000003",
@@ -33,25 +30,46 @@ const document = {
 };
 const storageKey = `paperclip:attachment-draft:v1:${JSON.stringify(["fixture-owner", "company", "issue", attachmentId])}`;
 
-async function withDraft(run: (host: HTMLElement, click: (text: string) => Promise<void>) => Promise<void>) {
+type Click = (text: string) => Promise<void>;
+type Show = (issueId: string, id: string) => Promise<void>;
+
+async function withPanel(run: (host: HTMLElement, click: Click, show: Show) => Promise<void>, text = "Submitted body") {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  calls.read.mockRejectedValueOnce(new ApiError("Missing", 404, null));
+  calls.session.mockResolvedValue({ user: { id: "fixture-owner" } });
+  calls.list.mockResolvedValue([attachmentId, otherId].map(id => ({
+    id, originalFilename: "Fixture.md", contentType: "text/markdown", byteSize: 100, contentPath: "/unused",
+  })));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(text)));
   const host = window.document.createElement("div");
   window.document.body.append(host);
   const root = createRoot(host);
-  const client = new QueryClient();
+  const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const click = (text: string) => act(async () => {
     const button = Array.from(host.querySelectorAll("button")).find((item) => item.textContent === text);
     expect(button).toBeTruthy();
     button!.click();
   });
+  const show: Show = async (issueId, id) => {
+    await act(async () => root.render(<QueryClientProvider client={client}><ThemeProvider>
+      <TaskAttachmentAuthoring companyId="company" issueId={issueId} attachmentId={id} onOpenDocument={calls.openDocument} />
+    </ThemeProvider></QueryClientProvider>));
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(host.querySelector("h2, [role=alert], textarea")).toBeTruthy();
+    });
+  };
   try {
-    await act(async () => root.render(<QueryClientProvider client={client}>
-      <TaskAttachmentAuthoring companyId="company" issueId="issue" attachmentId={attachmentId} onOpenDocument={calls.openDocument} />
-    </QueryClientProvider>));
+    await run(host, click, show);
+  } finally { await act(async () => root.unmount()); host.remove(); client.clear(); }
+}
+
+async function withDraft(run: (host: HTMLElement, click: Click) => Promise<void>) {
+  calls.read.mockRejectedValueOnce(new ApiError("Missing", 404, null));
+  await withPanel(async (host, click, show) => {
+    await show("issue", attachmentId);
     await click("Continue editing");
     await run(host, click);
-  } finally { await act(async () => root.unmount()); host.remove(); client.clear(); }
+  });
 }
 
 afterEach(() => { localStorage.clear(); sessionStorage.clear(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
@@ -189,5 +207,62 @@ it("keeps the permission message for a denied save", async () => {
     expect(host.textContent).toContain("You do not have permission to save this attachment.");
     expect(localStorage.getItem(storageKey)).not.toBeNull();
     expect(calls.read).toHaveBeenCalledOnce();
+  });
+});
+
+it.each(["---\ntitle: Notes\n---", "![image](https://example.org/a)", "[notes][ref]", "[ref]: https://example.org",
+  "<span>hello</span>", "[local](notes.md)", "[mail](mailto:test@example.org)", "  "])(
+  "previews without an edit action for %s", async text => {
+    await withPanel(async (host, _click, show) => {
+      await show("issue", attachmentId);
+      expect(host.querySelector("h2")?.textContent).toBe("Fixture.md");
+      expect(host.textContent).not.toContain("Continue editing");
+    }, text);
+  },
+);
+
+it("rechecks the session on a fresh read and hides a cached preview if verification fails", async () => {
+  await withPanel(async (host, click, show) => {
+    await show("issue", attachmentId);
+    expect(host.textContent).toContain("Continue editing");
+    expect(fetch).toHaveBeenCalledWith(`/api/attachments/${attachmentId}/content`,
+      expect.objectContaining({ cache: "no-store", credentials: "same-origin" }));
+    await show("issue", otherId);
+    calls.session.mockResolvedValueOnce({ user: { id: "different" } });
+    await show("issue", attachmentId);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("Could not preview");
+    expect(host.textContent).not.toContain("Continue editing");
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("Fresh text"));
+    await click("Retry");
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(host.textContent).toContain("Continue editing");
+    });
+    calls.read.mockRejectedValueOnce(new ApiError("Missing", 404, null));
+    await click("Continue editing");
+    expect(host.querySelector("textarea")?.value).toBe("Fresh text");
+    expect(calls.read).toHaveBeenCalledWith("issue", document.key, { fresh: true, cache: "no-store" });
+  }, "[public](https://example.org)");
+});
+
+it("keeps draft bodies separate across both task and attachment changes", async () => {
+  calls.read.mockRejectedValue(new ApiError("Missing", 404, null));
+  await withPanel(async (host, click, show) => {
+    for (const [issue, id, value] of [
+      ["issue", attachmentId, "First draft"], ["issue", otherId, "Second draft"], ["another", otherId, "Third draft"],
+    ] as const) {
+      await show(issue, id);
+      expect(host.querySelector("textarea")).toBeNull();
+      await click("Continue editing");
+      expect(host.querySelector("textarea")?.value).toBe("Submitted body");
+      await typeAttachment(host, value);
+    }
+    await show("issue", otherId);
+    await click("Continue editing");
+    expect(host.querySelector("textarea")?.value).toBe("Second draft");
+    await show("issue", attachmentId);
+    await click("Continue editing");
+    expect(host.querySelector("textarea")?.value).toBe("First draft");
   });
 });

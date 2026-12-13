@@ -34,12 +34,12 @@ export function TaskAttachmentAuthoring(props: Props) {
   if (!owner || owner === "signed-out" || owner === "detached") {
     return <TaskAttachmentPanel issueId={props.issueId} attachmentId={props.attachmentId} />;
   }
-  return <AccountAttachmentAuthoring key={owner} owner={owner} {...props} />;
+  const scope = JSON.stringify([owner, props.companyId, props.issueId, props.attachmentId]);
+  return <AccountAttachmentAuthoring key={scope} scope={scope} owner={owner} {...props} />;
 }
 
-function AccountAttachmentAuthoring({ companyId, issueId, attachmentId, owner, onOpenDocument }: Props & { owner: string }) {
+function AccountAttachmentAuthoring({ companyId, issueId, attachmentId, owner, scope, onOpenDocument }: Props & { owner: string; scope: string }) {
   const queryClient = useQueryClient();
-  const scope = JSON.stringify([owner, companyId, issueId, attachmentId]);
   const storageKey = `paperclip:attachment-draft:v1:${scope}`;
   const tabKey = `paperclip:attachment-draft-tab:v1:${scope}`;
   const retainedDraft = useRef<{ key: string; value: AttachmentDraft } | null>(null);
@@ -85,7 +85,7 @@ function AccountAttachmentAuthoring({ companyId, issueId, attachmentId, owner, o
 
   const readDocument = async () => {
     try {
-      const document = await issuesApi.getAttachmentDocument(issueId, key);
+      const document = await issuesApi.getDocument(issueId, key, { fresh: true, cache: "no-store" });
       if (isSourceDocument(document)) return document;
       throw new Error("A different document already uses this key.");
     } catch (failure) {
