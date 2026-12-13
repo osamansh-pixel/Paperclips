@@ -1929,8 +1929,8 @@
         "https://mcp.postman.com/.well-known/oauth-protected-resource",
         "https://mcp.postman.com/.well-known/oauth-authorization-server"
       ],
-      "reviewedAt": "2026-09-30",
-      "liveProof": "not-run",
+      "reviewedAt": "2026-12-13",
+      "liveProof": "verified-live (OAuth DCR against https://mcp.postman.com/mcp discovered 223 tools; live Paperclip Runner verification via getAuthenticatedUser, getWorkspaces, and getCollections)",
       "providerDefaultReason": "The official remote MCP setup uses browser sign-in and endpoint-selected minimal/code/full tool catalogs. Its protected-resource and authorization-server metadata publish no scope set; account/workspace rights govern writes."
     },
     {
