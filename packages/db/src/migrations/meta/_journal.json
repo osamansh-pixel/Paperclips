@@ -3697,6 +3697,13 @@
       "when": 1797091796993,
       "tag": "0529_far_apocalypse",
       "breakpoints": true
+    },
+    {
+      "idx": 530,
+      "version": "7",
+      "when": 1797133783331,
+      "tag": "0530_happy_hellcat",
+      "breakpoints": true
     }
   ]
 }
