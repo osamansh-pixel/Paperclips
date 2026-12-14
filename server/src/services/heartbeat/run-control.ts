@@ -1630,6 +1630,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
               }
             }
             if (running) {
+              await running.remoteSignal?.("SIGTERM");
               await terminateHeartbeatRunProcess({
                 pid: running.child.pid,
                 processGroupId: running.processGroupId,
