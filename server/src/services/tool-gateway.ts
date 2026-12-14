@@ -20,6 +20,7 @@ import { writeApprovalChange } from "./approval-work-notifications.js";
 import { toolReviewProjectionService } from "./tool-review-projection.js";
 import { toolReviewInterruptionService } from "./tool-review-interruption.js";
 import { bindVerifiedToolApprovalArguments, claimToolTestApproval, releaseToolApproval, persistToolTestOutcome, startToolInvocation, type ToolApprovalClaim } from "./tool-approval-execution.js";
+import { saveToolInvocationResultArtifact, takeToolInvocationResultArtifact } from "./tool-invocation-result-artifacts.js";
 import { approvedToolReviewCompanies, prepareApprovedToolReview, recoverApprovedToolReviews } from "./tool-review-recovery.js";
 import { toolReviewExpiryService } from "./tool-review-expiry.js";
 import { notifyToolReviewChange, writeToolReviewChange } from "./tool-review-work-notifications.js";
@@ -10814,6 +10815,13 @@ export function createToolGatewayService(
     }
   }
 
+  async function replayedInvocationResult(
+    invocation: typeof toolInvocations.$inferSelect,
+  ): Promise<unknown> {
+    const artifact = await takeToolInvocationResultArtifact(db, invocation);
+    return artifact.found ? artifact.value : storedInvocationResult(invocation);
+  }
+
   async function actionRequestResolution(
     actionRequest: typeof toolActionRequests.$inferSelect,
   ) {
@@ -11089,6 +11097,7 @@ export function createToolGatewayService(
   async function executeApprovedAgentInvocation(input: {
     actionRequest: typeof toolActionRequests.$inferSelect;
     invocation: typeof toolInvocations.$inferSelect;
+    consumeResultArtifact?: boolean;
   }) {
     const { actionRequest, invocation } = input;
     if (
@@ -11121,7 +11130,9 @@ export function createToolGatewayService(
         .where(eq(toolInvocations.id, invocation.id))
         .limit(1);
       if (settled?.status === "executed" && settledInvocation) {
-        return storedInvocationResult(settledInvocation);
+        return input.consumeResultArtifact
+          ? replayedInvocationResult(settledInvocation)
+          : storedInvocationResult(settledInvocation);
       }
       if (settled?.status === "failed") {
         throw new ToolGatewayHttpError(
@@ -11391,6 +11402,15 @@ export function createToolGatewayService(
           connectedToolErrorDetails(connectedMcpExecution, resultRecord),
         );
       }
+      // The agent caller receives the full result live, so only an approver-run
+      // execution keeps a copy for the agent's later replay.
+      const resultArtifactId = input.consumeResultArtifact
+        ? null
+        : await saveToolInvocationResultArtifact(db, {
+          companyId: invocation.companyId,
+          invocationId: invocation.id,
+          value: resultValidation.value,
+        });
       const now = new Date();
       await db
         .update(toolInvocations)
@@ -11399,6 +11419,7 @@ export function createToolGatewayService(
           resultHash: resultValidation.summary.sha256 ?? null,
           resultSummary: resultValidation.summary,
           resultSizeBytes: resultValidation.summary.sizeBytes ?? null,
+          resultArtifactId,
           completedAt: now,
           updatedAt: now,
         })
@@ -11651,7 +11672,7 @@ export function createToolGatewayService(
     if (actionRequest.status === "executed") {
       return {
         matched: true as const,
-        result: storedInvocationResult(invocation),
+        result: await replayedInvocationResult(invocation),
         invocationId: invocation.id,
       };
     }
@@ -11665,7 +11686,7 @@ export function createToolGatewayService(
       if (settled?.status === "executed" && settledInvocation) {
         return {
           matched: true as const,
-          result: storedInvocationResult(settledInvocation),
+          result: await replayedInvocationResult(settledInvocation),
           invocationId: invocation.id,
         };
       }
@@ -11679,6 +11700,7 @@ export function createToolGatewayService(
       const result = await executeApprovedAgentInvocation({
         actionRequest,
         invocation,
+        consumeResultArtifact: true,
       });
       return { matched: true as const, result, invocationId: invocation.id };
     }
