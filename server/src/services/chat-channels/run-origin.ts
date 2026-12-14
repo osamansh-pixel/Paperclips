@@ -110,16 +110,23 @@ function* sourceMessageWalk(run: Run, options: Options & { context?: Row<"contex
     if (origin.messageId) {
       acceptedMessageSeen = true;
       if (!options.provider) return origin.messageId;
+      const inherited = origin.id !== active.id;
       const link = yield* read("link", { messageId: origin.messageId, companyId: run.companyId });
       if (link) {
-        if (link.issueId !== boundRunIssueId(run)) throw forbidden("Chat request belongs to another task");
+        if (link.issueId !== boundRunIssueId(run)) {
+          if (inherited) return legacyMessageId;
+          throw forbidden("Chat request belongs to another task");
+        }
         if (link.provider !== options.provider) return null;
         return origin.messageId;
       }
       const message = yield* read("boardMessage", {
         messageId: origin.messageId, companyId: run.companyId, issueId: boundRunIssueId(run) ?? NO_TASK,
       });
-      if (!run.responsibleUserId || message?.authorUserId !== run.responsibleUserId) throw forbidden("Chat requester provenance changed");
+      if (!run.responsibleUserId || message?.authorUserId !== run.responsibleUserId) {
+        if (inherited) return legacyMessageId;
+        throw forbidden("Chat requester provenance changed");
+      }
       // This verified board message may continue its same-user channel history,
       // but its own wake metadata is not the earlier channel request.
       legacyMessageId = null;
@@ -162,6 +169,7 @@ type RecursiveOriginOutcome =
   | "provenance_changed"
   | "wrong_task"
   | "cycle"
+  | "inherited_foreign"
   | "inherit_wrong_task";
 
 type RecursiveOriginRow = {
@@ -322,6 +330,7 @@ export async function chatRunSourceMessageIds(db: Db, runs: Run[], options: Opti
         false as accepted_message_seen,
         req.legacy_message_id,
         array[]::uuid[] as visited,
+        true as is_active,
         (active_ctx.id is null or active_ctx.responsible_user_id is distinct from req.responsible_user_id) as done,
         case
           when active_ctx.id is null or active_ctx.responsible_user_id is distinct from req.responsible_user_id
@@ -370,6 +379,7 @@ export async function chatRunSourceMessageIds(db: Db, runs: Run[], options: Opti
         step.next_accepted_message_seen as accepted_message_seen,
         coalesce(step.cleared_legacy_message_id, source_run.legacy_wake_comment_id) as legacy_message_id,
         array_append(w.visited, w.ctx_id) as visited,
+        false as is_active,
         (
           step.pre_outcome is not null
           or parent_ctx.id is null
@@ -379,6 +389,7 @@ export async function chatRunSourceMessageIds(db: Db, runs: Run[], options: Opti
           or source_run.bound_issue_id is distinct from w.bound_issue_id
         ) as done,
         case
+          when step.pre_outcome in ('wrong_task', 'provenance_changed') and not w.is_active then 'inherited_foreign'
           when step.pre_outcome is not null then step.pre_outcome
           when parent_ctx.id is null then 'provenance_changed'
           when parent_ctx.responsible_user_id is distinct from w.responsible_user_id then
@@ -390,6 +401,7 @@ export async function chatRunSourceMessageIds(db: Db, runs: Run[], options: Opti
         case
           when step.pre_outcome = 'found' then w.message_id::text
           when step.pre_outcome = 'found_legacy' then step.cleared_legacy_message_id
+          when step.pre_outcome in ('wrong_task', 'provenance_changed') and not w.is_active then w.legacy_message_id
           else null
         end as result_message_id
       from walk w
@@ -432,7 +444,7 @@ export async function chatRunSourceMessageIds(db: Db, runs: Run[], options: Opti
   for (const row of rows) {
     const entry = activeEntries[Number(row.ordinal) - 1];
     if (!entry) continue;
-    if (row.outcome === "found" || row.outcome === "found_legacy") {
+    if (row.outcome === "found" || row.outcome === "found_legacy" || row.outcome === "inherited_foreign") {
       results[entry.index] = { messageId: row.messageId ?? null };
     } else if (row.outcome === "none") {
       results[entry.index] = { messageId: null };
