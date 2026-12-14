@@ -2163,7 +2163,7 @@ type IssueCreateInput = Omit<typeof issues.$inferInsert, "companyId" | "title" |
   trustExplicitResponsibleUserId?: boolean;
   idempotencyKey?: string | null;
   allowDuplicate?: boolean;
-  assertCanReuseIssue?: (issue: typeof issues.$inferSelect) => Promise<void>;
+  assertCanReuseIssue?: (issue: typeof issues.$inferSelect, tx: Db) => Promise<void>;
   onDeduplicated?: (reason: "idempotency_key" | "recent_open_title") => void;
 };
 type IssueChildCreateInput = IssueCreateInput & {
@@ -10481,7 +10481,7 @@ export function issueService(db: Db) {
               "Child creation idempotency key belongs to another parent issue",
             );
           }
-          await data.assertCanReuseIssue?.(existingChild);
+          await data.assertCanReuseIssue?.(existingChild, childDb);
           assertQualityReviewPolicyReuse(data.executionPolicy, existingChild.executionPolicy);
           data.onDeduplicated?.("idempotency_key");
           const [enriched] = await withIssueLabels(childDb, [existingChild]);
@@ -11276,7 +11276,7 @@ export function issueService(db: Db) {
         }
         if (existingIssue) {
           // A duplicate may have a different scope or assignee than the proposed task.
-          await assertCanReuseIssue?.(existingIssue);
+          await assertCanReuseIssue?.(existingIssue, tx as unknown as Db);
           assertQualityReviewPolicyReuse(issueData.executionPolicy, existingIssue.executionPolicy);
           if (idempotencyKey) {
             await tx
