@@ -2,6 +2,7 @@ import { createUuid } from "@/lib/uuid";
 import { useCurrentAccountGuard } from "@/hooks/useAccountBoundMutation";
 import { ComposerFileDropTarget } from "./ComposerFileDropTarget";
 import { ComposerStopButton } from "./ComposerStopButton";
+import { ComposerDictationButton } from "./ComposerDictationButton";
 import { AgentAvatar } from "../AgentAvatar";
 import {
   useEffect,
@@ -10,6 +11,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type ClipboardEvent as ReactClipboardEvent,
   type ReactNode,
 } from "react";
@@ -41,6 +43,8 @@ import { describeError, errorStatus } from "@/api/errors";
 import { useAutoResend } from "@/hooks/useDurableSubmit";
 import { useDraftOwner } from "@/hooks/useDraftOwner";
 import { useRequestOwnerBinding } from "@/hooks/useRequestOwnerBinding";
+import { useSpeechDictation } from "@/hooks/useSpeechDictation";
+import { appendDictatedText, dictationPreviewCssContent } from "@/lib/speech-dictation";
 import { PendingSendNotice } from "@/components/PendingSendNotice";
 import {
   ArrowUp,
@@ -888,8 +892,22 @@ export function TaskChatComposer({
 
   const canResetPausedConversation = conversationMode && !queuedEdit && body.trim() === "/new" && attachments.length === 0;
 
+  const editorReadOnly = disabled || !!uncertainSubmission || Boolean(creation && (submitting || creation.readOnly));
+  // A pause replaces the whole composer (see the early return below), including the stop control.
+  const pauseHidesComposer = Boolean(pause && (!conversationMode || queuedEdit));
+  const dictation = useSpeechDictation({
+    onFinalText: (text) => changeBody(appendDictatedText(bodyRef.current, text)),
+  });
+  const cancelDictation = dictation.cancel;
+  const dictationPreview = dictation.listening ? dictationPreviewCssContent(body, dictation.interimText) : null;
+  useEffect(() => {
+    if (editorReadOnly || pauseHidesComposer) cancelDictation();
+  }, [cancelDictation, editorReadOnly, pauseHidesComposer]);
+
   async function submit() {
     if (disabled || (pause && !canResetPausedConversation)) return;
+    // Late speech results must not land in the composer after the draft is sent.
+    cancelDictation();
     if (creation) {
       // A swarm is started from a comment on an existing task; never create an ordinary task from it.
       if (parseSwarmCommand(bodyRef.current)) {
@@ -1307,7 +1325,7 @@ export function TaskChatComposer({
     </Button>
   ) : null;
 
-  if (pause && (!conversationMode || queuedEdit)) {
+  if (pause && pauseHidesComposer) {
     return <TaskChatPausedTakeover {...pause} hasDraft={Boolean(body.trim() || attachments.length)} />;
   }
 
@@ -1482,7 +1500,11 @@ export function TaskChatComposer({
               if (image) retryUpload(image);
             }}
           />
-          <div data-testid="task-chat-composer-input">
+          <div
+            data-testid="task-chat-composer-input"
+            className={cn(dictationPreview && "paperclip-dictation-preview")}
+            style={dictationPreview ? ({ "--dictation-preview": dictationPreview } as CSSProperties) : undefined}
+          >
             <MarkdownEditor
               ref={editorRef}
               value={body}
@@ -1492,7 +1514,7 @@ export function TaskChatComposer({
                   ? (disabledReason ?? "Composer disabled")
                   : effectivePlaceholder
               }
-              readOnly={disabled || !!uncertainSubmission || Boolean(creation && (submitting || creation.readOnly))}
+              readOnly={editorReadOnly}
               mentions={mentions}
               actionCommands={conversationMode ? [{
                 id: "action:new", kind: "action", command: "new", name: "New session",
@@ -1513,6 +1535,37 @@ export function TaskChatComposer({
               }
             />
           </div>
+
+          {/* The rich editor draws the preview inline with CSS. If it fell back to a
+              plain textarea, CSS cannot draw there, so this line shows it instead. */}
+          {dictationPreview ? (
+            <p
+              className="paperclip-dictation-fallback truncate px-1 text-sm text-muted-foreground"
+              aria-hidden
+              data-testid="task-chat-composer-dictation-fallback"
+            >
+              {dictation.interimText}
+            </p>
+          ) : null}
+          {/* The preview is drawn with CSS, which assistive technology does not read. */}
+          <p className="sr-only" aria-live="polite">{dictation.listening ? dictation.interimText : ""}</p>
+          {dictation.error ? (
+            <div className="flex items-start gap-1 px-1">
+              <p className="min-w-0 flex-1 text-xs text-destructive" role="alert" data-testid="task-chat-composer-dictation-error">
+                {dictation.error}
+              </p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="shrink-0 text-muted-foreground"
+                aria-label="Dismiss"
+                onClick={dictation.clearError}
+              >
+                <X aria-hidden />
+              </Button>
+            </div>
+          ) : null}
 
           {actionError ? (
             <div className="flex items-start gap-1 px-1">
@@ -1734,6 +1787,14 @@ export function TaskChatComposer({
               >
                 Cancel
               </button>
+            ) : null}
+            {dictation.supported ? (
+              <ComposerDictationButton
+                listening={dictation.listening}
+                disabled={editorReadOnly}
+                onToggle={dictation.toggle}
+                testId="task-chat-composer-dictate"
+              />
             ) : null}
             {showSecondaryStop ? (
               <ComposerStopButton
