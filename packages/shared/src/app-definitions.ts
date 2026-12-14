@@ -31,6 +31,7 @@ export const CONNECTABLE_APP_SLUGS = new Set([
   "buffer",
   "okara",
   "spreadjam",
+  "remembrance",
   "google-sheets",
   "context7",
   "shopify",
@@ -377,7 +378,7 @@ export function recommendedDefaultsForApp(app: AppDefinition, methodKey?: string
   // all accessible projects, and Kitful's write_article spends account credits
   // while publish_article puts a post live. Start write and destructive actions
   // on Ask first on new connections while keeping read actions immediately usable.
-  if (app.slug === "spreadjam" || app.slug === "okara" || app.slug === "kitful") {
+  if (app.slug === "spreadjam" || app.slug === "okara" || app.slug === "kitful" || app.slug === "remembrance") {
     return {
       access: "all_agents",
       askFirstRiskLevels: ["write", "destructive"],
