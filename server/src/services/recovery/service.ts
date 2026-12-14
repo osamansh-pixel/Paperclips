@@ -27,6 +27,7 @@ import { recoveryRunContextColumn, recoveryRunVersionColumn } from "./run-contex
 import { recoveryRunResultColumn } from "./run-result-read.js";
 import { readLegacyDispositionSource } from "./legacy-disposition-read.js";
 import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
+import { isPersonRecoveryWakeup } from "../../lib/wake-reasons.js";
 import { onboardingFirstTaskAwaitingUserSql } from "./onboarding-first-task-wait.js";
 import { isProviderAccessActionRequired } from "../ai-auth-failure.js";
 import {
@@ -1155,6 +1156,28 @@ export function recoveryService(
       if ((await waiting).has(issue.id)) return true;
     }
     return (await listExternalReviewWaits(db, issue.companyId, [issue.id])).length > 0;
+  }
+
+  async function hasInFlightPersonRecoveryRun(companyId: string, issueId: string) {
+    const rows = await db
+      .select({
+        requestedByActorType: agentWakeupRequests.requestedByActorType,
+        reason: agentWakeupRequests.reason,
+        payload: agentWakeupRequests.payload,
+      })
+      .from(heartbeatRuns)
+      .innerJoin(
+        agentWakeupRequests,
+        eq(heartbeatRuns.wakeupRequestId, agentWakeupRequests.id),
+      )
+      .where(
+        and(
+          eq(heartbeatRuns.companyId, companyId),
+          sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issueId}`,
+          notInArray(heartbeatRuns.status, [...TERMINAL_HEARTBEAT_RUN_STATUSES]),
+        ),
+      );
+    return rows.some((row) => isPersonRecoveryWakeup(row));
   }
 
   async function getLatestIssueRun(
@@ -5230,6 +5253,10 @@ export function recoveryService(
         continue;
       }
       if (issue.status !== "in_review" && !agentInvokable) {
+        if (await hasInFlightPersonRecoveryRun(issue.companyId, issue.id)) {
+          result.skipped += 1;
+          continue;
+        }
         const classification = classifyContinuationFailure(latestRun);
         if (
           classification.kind === "deliberate_wait_without_target" ||

@@ -199,6 +199,8 @@ import { dispatchForAgent, outsideAgentDispatch } from "../agent-start-lock.js";
 import { AgentRunSlotsFull, assertAgentRunSlotFree } from "./run-slot-admission.js";
 import {
   evaluateAgentInvokability,
+  evaluateErroredAgentRecoveryInvokability,
+  evaluateErroredAgentRecoveryInvokabilityFromDb,
   shouldCancelRunsForNonInvokableAgent,
   type AgentOrgRow,
 } from "../agent-invokability.js";
@@ -218,7 +220,7 @@ import { classifyRunAttemptTrigger, type budgetService } from "../budgets.js";
 import { isBoardOwnedBudgetBlock } from "../budget-block-ownership.js";
 import type { instanceSettingsService } from "../instance-settings.js";
 import type { createRunDispatch } from "../../modules/run-dispatch/index.js";
-import { hasRetainedExternalChatRetry, type IssueAttributionSnapshot, type PostCommitEffect as WakeQueuePostCommitEffect, type createWakeQueue } from "../../modules/wake-queue/index.js";
+import { hasRetainedExternalChatRetry, isPersonRecoveryWakeup, type IssueAttributionSnapshot, type PostCommitEffect as WakeQueuePostCommitEffect, type createWakeQueue } from "../../modules/wake-queue/index.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 import { emitSystemTaskBlockedAfterCommit } from "../product-telemetry.js";
 
@@ -1132,11 +1134,28 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       ? evaluateAgentInvokability(toAgentOrgRow(agent), companyAgents)
       : await getAgentInvokability(agent);
     if (!invokability.invokable) {
-      await cancelRunInternal(
-        run.id,
-        `Cancelled because the agent is not invokable: ${invokability.reason}`,
-      );
-      return null;
+      const recoveryWake = invokability.reason === "error" && run.wakeupRequestId
+        ? (await db.select({ actor: agentWakeupRequests.requestedByActorType, reason: agentWakeupRequests.reason,
+            payload: agentWakeupRequests.payload }).from(agentWakeupRequests)
+          .where(eq(agentWakeupRequests.id, run.wakeupRequestId)).then(rows => rows[0] ?? null))
+        : null;
+      const personRequestedRecovery = recoveryWake ? isPersonRecoveryWakeup({
+        requestedByActorType: recoveryWake.actor,
+        reason: recoveryWake.reason,
+        payload: recoveryWake.payload,
+      }) : false;
+      const runInvokability = personRequestedRecovery
+        ? (companyAgents
+          ? evaluateErroredAgentRecoveryInvokability(toAgentOrgRow(agent), companyAgents)
+          : await evaluateErroredAgentRecoveryInvokabilityFromDb(db, agent))
+        : invokability;
+      if (!runInvokability.invokable) {
+        await cancelRunInternal(
+          run.id,
+          `Cancelled because the agent is not invokable: ${runInvokability.reason}`,
+        );
+        return null;
+      }
     }
     if (!run.startedAt && !await canStartNewExternalBotWork(agent)) return null;
 
@@ -2598,7 +2617,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const agent = await getAgent(agentId);
       if (!agent) return [];
       const invokability = await getAgentInvokability(agent);
-      if (!invokability.invokable) {
+      const personRecoveryClaimsOnly = !invokability.invokable && invokability.reason === "error"
+        && (await evaluateErroredAgentRecoveryInvokabilityFromDb(db, agent)).invokable;
+      if (!invokability.invokable && !personRecoveryClaimsOnly) {
         if (attachSetupRequest) await attachQueuedSetupRequest(agent);
         if (shouldCancelRunsForNonInvokableAgent(invokability)) {
           cancellationReason = `Cancelled because the agent is not invokable: ${invokability.reason}`;
@@ -2610,7 +2631,19 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const availableSlots = Math.max(0, policy.maxConcurrentRuns - runningCount);
       if (availableSlots <= 0) return [];
 
-      const queuedRuns = await listQueuedRunCandidates(agentId, cutoff);
+      let queuedRuns = await listQueuedRunCandidates(agentId, cutoff);
+      if (personRecoveryClaimsOnly) {
+        const requestIds = [...new Set(queuedRuns.flatMap(run => run.wakeupRequestId ? [run.wakeupRequestId] : []))];
+        const personRequestIds = requestIds.length
+          ? new Set((await db.select({ id: agentWakeupRequests.id,
+              requestedByActorType: agentWakeupRequests.requestedByActorType,
+              reason: agentWakeupRequests.reason, payload: agentWakeupRequests.payload }).from(agentWakeupRequests).where(and(
+              eq(agentWakeupRequests.companyId, agent.companyId), inArray(agentWakeupRequests.id, requestIds),
+              eq(agentWakeupRequests.requestedByActorType, "user"))))
+            .filter(row => isPersonRecoveryWakeup(row)).map(row => row.id))
+          : new Set<string>();
+        queuedRuns = queuedRuns.filter(run => Boolean(run.wakeupRequestId && personRequestIds.has(run.wakeupRequestId)));
+      }
       forgetSettledClaimBackoffs(agentId, queuedRuns);
       if (queuedRuns.length === 0) return [];
       if (queuedRuns.every(run => !run.startedAt) && !await canStartNewExternalBotWork(agent)) return [];
@@ -3389,16 +3422,19 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         : conflict(budgetBlock.reason, details);
     }
 
+    payload = { ...payload, [DEFERRED_WAKE_CONTEXT_KEY]: { ...enrichedContextSnapshot } };
     // Setup delays execution, but must not discard work accepted by a caller.
     const invokability = await getAgentInvokability(isAgentAwaitingSetup(agent) ? { ...agent, status: "idle" } : agent);
-    if (!invokability.invokable) {
+    if (!invokability.invokable && !(invokability.reason === "error"
+      && isPersonRecoveryWakeup({ requestedByActorType: opts.requestedByActorType, reason, payload })
+      && (await evaluateErroredAgentRecoveryInvokabilityFromDb(db, agent)).invokable)) {
       // Only a pause defers through the release drain (wake-queue policy); a
       // pending approval still fails a promoted wake, so it is not saved here.
       if (invokability.reason === "paused" && (await canSaveDeferredMessage()))
         throw await saveDeferredMessage("agent.not_invokable", invokability.message,
           { status: agent.status, reason: invokability.reason });
       let waitSaved = false;
-      if (opts.requestedByActorType !== "user" || executionWaitRequestId) {
+      if (opts.requestedByActorType !== "user" || executionWaitRequestId || invokability.reason === "error") {
         const wait = await writeSkippedRequest("agent.not_invokable", {
           error: invokability.message,
         }, { status: agent.status, reason: invokability.reason });

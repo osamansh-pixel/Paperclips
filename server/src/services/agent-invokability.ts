@@ -1,3 +1,4 @@
+import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agents } from "@paperclipai/db";
 import { getAgentWorkEligibility, isAgentStatusInvokable, type AgentEligibilityAgent, type AgentOrgChainHealth } from "@paperclipai/shared";
@@ -15,6 +16,7 @@ export type AgentInvokabilityBlockReason =
   | "paused"
   | "terminated"
   | "pending_approval"
+  | "error"
   | "unknown_status"
   | "manager_missing"
   | "manager_company_mismatch"
@@ -38,6 +40,11 @@ export const DIRECT_NON_INVOKABLE_STATUSES = new Set<AgentStatus>([
   "pending_approval",
 ]);
 
+export const AUTOMATIC_RUN_NON_INVOKABLE_STATUSES = new Set<AgentStatus>([
+  ...DIRECT_NON_INVOKABLE_STATUSES,
+  "error",
+]);
+
 function blocked(
   reason: AgentInvokabilityBlockReason,
   message: string,
@@ -51,6 +58,7 @@ function statusBlockReason(status: AgentStatus): AgentInvokabilityBlockReason | 
   if (status === "paused") return "paused";
   if (status === "terminated") return "terminated";
   if (status === "pending_approval") return "pending_approval";
+  if (status === "error") return "error";
   return null;
 }
 
@@ -121,6 +129,67 @@ export async function evaluateAgentInvokabilityFromDb(
 ): Promise<AgentInvokability> {
   if (!agent || !isAgentStatusInvokable(agent.status)) return evaluateAgentInvokability(agent, []);
   return evaluateAgentInvokability(agent, await readAgentReportingChain(db, agent));
+}
+
+export function evaluateErroredAgentRecoveryInvokability(
+  agent: AgentOrgRow | null | undefined,
+  companyAgents: AgentOrgRow[],
+): AgentInvokability {
+  if (!agent || agent.status !== "error") return evaluateAgentInvokability(agent, companyAgents);
+  return evaluateAgentInvokability({ ...agent, status: "idle" }, companyAgents);
+}
+
+export async function evaluateErroredAgentRecoveryInvokabilityFromDb(
+  db: Db,
+  agent: AgentOrgRow | null | undefined,
+): Promise<AgentInvokability> {
+  if (!agent || agent.status !== "error") return evaluateAgentInvokabilityFromDb(db, agent);
+  return evaluateAgentInvokability({ ...agent, status: "idle" }, await readAgentReportingChain(db, agent));
+}
+
+export type ErroredAgentRecoveryPromotion = {
+  agent: typeof agents.$inferSelect | null;
+  invokability: AgentInvokability;
+};
+
+export async function promoteErroredAgentRecoveryIfInvokable(
+  db: Db,
+  agent: AgentOrgRow,
+): Promise<ErroredAgentRecoveryPromotion> {
+  return db.transaction(async (tx) => {
+    const [lockedAgent] = await tx
+      .select({ id: agents.id, companyId: agents.companyId, name: agents.name, reportsTo: agents.reportsTo, status: agents.status })
+      .from(agents)
+      .where(eq(agents.id, agent.id))
+      .for("update");
+    const chain = lockedAgent?.reportsTo ? await readAgentReportingChain(tx, lockedAgent) : [];
+    if (chain.length > 0) {
+      await tx
+        .select({ id: agents.id })
+        .from(agents)
+        .where(inArray(agents.id, chain.map((row) => row.id)))
+        .orderBy(asc(agents.id))
+        .for("update");
+    }
+    const invokability = evaluateErroredAgentRecoveryInvokability(
+      lockedAgent ?? null,
+      await readAgentReportingChain(tx, lockedAgent ?? agent),
+    );
+    if (!invokability.invokable) return { agent: null, invokability };
+    const promoted = await tx
+      .update(agents)
+      .set({ status: "running", updatedAt: new Date() })
+      .where(
+        and(
+          eq(agents.id, agent.id),
+          notInArray(agents.status, [...DIRECT_NON_INVOKABLE_STATUSES]),
+          eq(agents.lifecycleState, "ready"),
+        ),
+      )
+      .returning()
+      .then((rows) => rows[0] ?? null);
+    return { agent: promoted, invokability };
+  });
 }
 
 export function listInvalidOrgChainDescendantIds(

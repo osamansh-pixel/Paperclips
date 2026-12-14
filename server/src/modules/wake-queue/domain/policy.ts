@@ -146,6 +146,8 @@ export type DeferredWakeAgentFacts = {
   /** True when the agent is invokable (status, org chain). Meaningless when agentFound is false. */
   invokable: boolean;
   paused?: boolean;
+  errored?: boolean;
+  errorRecoveryInvokable?: boolean;
 };
 
 export type DeferredWakePauseHoldFacts = {
@@ -157,12 +159,16 @@ export type DeferredWakePauseHoldFacts = {
 
 export type DeferredWakeOutcomeFacts = {
   agent: DeferredWakeAgentFacts;
+  wake?: {
+    personRequestedRecovery?: boolean;
+  };
   pauseHold: DeferredWakePauseHoldFacts;
 };
 
 export type DeferredWakeOutcomeDecision =
   | { kind: "fail_not_invokable" }
   | { kind: "defer_agent_pause" }
+  | { kind: "defer_agent_error" }
   | { kind: "cancel_pause_hold" }
   | { kind: "promote" };
 
@@ -188,8 +194,22 @@ export function decideQueuedCommentAction(
 export function decideWakeOutcome(facts: DeferredWakeOutcomeFacts): DeferredWakeOutcomeDecision {
   const { agent, pauseHold } = facts;
 
-  if (!agent.agentFound || (!agent.invokable && !agent.paused)) {
+  if (!agent.agentFound) {
     return { kind: "fail_not_invokable" };
+  }
+
+  if (!agent.invokable && !agent.paused) {
+    if (!agent.errored) {
+      return { kind: "fail_not_invokable" };
+    }
+    if (
+      agent.errorRecoveryInvokable === true &&
+      facts.wake?.personRequestedRecovery === true &&
+      !(pauseHold.activePauseHold && !pauseHold.treeHoldInteractionWake)
+    ) {
+      return { kind: "promote" };
+    }
+    return { kind: "defer_agent_error" };
   }
 
   if (pauseHold.activePauseHold && !pauseHold.treeHoldInteractionWake) {
